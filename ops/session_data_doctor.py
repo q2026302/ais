@@ -16,9 +16,8 @@ session_data_doctor.py — AIS 会话数据体检与孤儿修复
 
 用法
 ----
-  python3 session_data_doctor.py                          # 体检
-  python3 session_data_doctor.py --apply                  # 体检 + 补行（自动备份）
-  python3 session_data_doctor.py --apply --from-backup X  # 指定补行来源备份
+  python3 session_data_doctor.py                                 # 只读体检
+  python3 session_data_doctor.py --apply --from-backup <备份>    # 体检 + 补行
 
 环境变量
 --------

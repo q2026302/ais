@@ -17,8 +17,11 @@
 - **DB 路径**统一走 `AIS_DB`，默认 `$HOME/ais/data/ais.db`。
 - **服务名**统一走 `AIS_SERVICE`，默认 `ai-image-studio`。
 - 所有脚本在写库前先 `cp -p` 备份，失败路径打印可执行的回滚命令。
-- 脚本内不写死主机地址、端口、数据库密码、token。凭据一律从环境变量读。
-- 交互式密码输入用 `getpass`，不出现在命令行参数、不回显、不落盘。
+- 脚本内不写死主机地址、数据库密码、token。凭据一律从环境变量读。
+- 交互式密码输入用 `getpass`，**必须在真实终端下运行**：无控制终端时 Python 会
+  `GetPassWarning` 后退回读 stdin，无输入即 `EOFError`（不会静默成功，但会中止）。
+  在 CI / systemd / `echo | ...` 等无 tty 场景下不要使用这两个密码脚本。
+- 交互式密码输入不出现在命令行参数、不回显、不落盘。
 
 ## reset_password.sh 的行为边界（重要）
 
@@ -46,8 +49,10 @@
 `GITHUB_TOKEN` 由调用方提供（GitHub App installation token）。脚本本身不签发 token、
 不缓存 token、不在日志里回显 token。
 
+凭据助手路径等实际值留在仓库外。示例用占位符：
+
 ```bash
-TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | ~/cert/github/git-credential-gh-app | sed -n 's/^password=//p')
+TOKEN=$(<在你的凭据助手上取 installation token 的命令>)
 ssh <server> "GITHUB_TOKEN='${TOKEN}' ~/ais/ops/deploy.sh <run-id>"
 ```
 
@@ -56,6 +61,17 @@ ssh <server> "GITHUB_TOKEN='${TOKEN}' ~/ais/ops/deploy.sh <run-id>"
 放在远程 `bash -c` 的参数里 —— 这是 SSH 传环境变量的固有限制，只在部署瞬间存在。若要求
 更严格，可用 `ssh -o SendEnv=GITHUB_TOKEN <server>`（服务端 `AcceptEnv` 放行）或从服务器
 本地凭据助手读取，让 token 完全不出现在任何命令行上。
+
+### 版本比对
+
+脚本会读 `/api/version` 并要求它返回 JSON；拿不到就非 0 退出。若要严格校验部署版本，
+传入期望的 commit SHA：
+
+```bash
+GITHUB_TOKEN=... EXPECTED_COMMIT=<sha> ./deploy.sh <run-id>
+```
+
+不传 `EXPECTED_COMMIT` 时会打印当前运行版本并跳过比对（仅适用于人工确认的场景）。
 
 ## 部署后校验
 

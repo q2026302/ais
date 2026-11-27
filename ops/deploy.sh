@@ -131,11 +131,7 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 systemctl --user reset-failed "${SERVICE}" 2>/dev/null || true
 systemctl --user restart "${SERVICE}"
 sleep 3
-if systemctl --user is-active --quiet "${SERVICE}"; then
-  echo "Service ${SERVICE} is active"
-  echo "--- /api/version ---"
-  curl -sk "http://127.0.0.1:${PORT}${CONTEXT}/api/version" 2>/dev/null | python3 -m json.tool || true
-else
+if ! systemctl --user is-active --quiet "${SERVICE}"; then
   echo "ERROR: Service ${SERVICE} failed to start" >&2
   systemctl --user status "${SERVICE}" --no-pager 2>&1 | head -20 >&2
   echo "" >&2
@@ -145,6 +141,39 @@ else
     echo "本次为首次部署，无旧二进制可回滚；修复服务问题后重跑本脚本即可。" >&2
   fi
   exit 1
+fi
+echo "Service ${SERVICE} is active"
+
+# 版本接口必须真的返回 JSON；失败不再是"打印一下就算过"。
+VERSION_JSON=$(curl -sk --max-time 10 "http://127.0.0.1:${PORT}${CONTEXT}/api/version" 2>/dev/null || true)
+echo "--- /api/version ---"
+echo "${VERSION_JSON}" | python3 -m json.tool 2>/dev/null || echo "${VERSION_JSON:-<空响应>}"
+
+if [ -z "${VERSION_JSON}" ]; then
+  echo "ERROR: /api/version 无响应，无法确认部署版本" >&2
+  exit 1
+fi
+
+# 与本次 run 的 commit 比对（只在拿到期望 SHA 时才比对，避免误判）
+DEPLOYED_COMMIT=$(printf '%s' "${VERSION_JSON}" | python3 -c "
+import sys, json
+try:
+    print(json.load(sys.stdin).get('commit', ''))
+except Exception:
+    print('')
+" 2>/dev/null || true)
+if [ -n "${EXPECTED_COMMIT:-}" ] && [ -n "${DEPLOYED_COMMIT}" ] \
+   && [ "${DEPLOYED_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+  echo "ERROR: 部署版本不匹配 —— 期望 ${EXPECTED_COMMIT}，实际 ${DEPLOYED_COMMIT}" >&2
+  exit 1
+fi
+if [ -n "${EXPECTED_COMMIT:-}" ]; then
+  echo "版本校验通过: commit=${DEPLOYED_COMMIT}"
+elif [ -n "${DEPLOYED_COMMIT}" ]; then
+  echo "运行中 commit=${DEPLOYED_COMMIT}（未提供 EXPECTED_COMMIT，跳过比对）"
+  echo "  需要严格校验时：EXPECTED_COMMIT=<目标sha> $0 ${RUN_ID}"
+else
+  echo "WARN: /api/version 未返回 commit 字段，无法比对" >&2
 fi
 
 echo "=== Deploy complete ==="

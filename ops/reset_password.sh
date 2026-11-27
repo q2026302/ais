@@ -92,14 +92,24 @@ if pw != getpass.getpass("请再输一次: "):
     sys.exit(10)          # 10 = 两次不一致
 if len(pw) < 8:
     sys.exit(11)          # 11 = 太短
-if len(pw.encode("utf-8")) > 72:
-    sys.exit(12)          # 12 = 超 bcrypt 72 字节上限
+# 注意：BCrypt 的 72 字节上限针对它实际收到的输入。本链路的输入是
+# 32 个字符的 MD5 hex（恒 32 字节），因此原密码长度不受该上限约束；
+# 这里只拦一个荒谬的长度上限，防止误粘整个文件进来。
+if len(pw.encode("utf-8")) > 1024:
+    sys.exit(12)          # 12 = 密码过长（超过 1024 字节）
 
 digest = hashlib.md5(pw.encode("utf-8")).hexdigest()
 h = bcrypt.hashpw(digest.encode("utf-8"), bcrypt.gensalt(10)).decode()
 
 con = sqlite3.connect(db)
 try:
+    # 改前快照：用来证明只动 app_users 一行、其它表零改动
+    before = {
+        "sessions": con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+        "messages": con.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
+        "attachments": con.execute("SELECT COUNT(*) FROM message_attachments").fetchone()[0],
+        "favorites": con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0],
+    }
     cur = con.execute(
         "UPDATE app_users SET password_hash=?, updated_at=datetime('now') WHERE username=?",
         (h, user))
@@ -120,10 +130,23 @@ print()
 print("\033[32m✅ 密码已更新\033[0m")
 print("   哈希前缀: %s   长度: %d" % (row[0][:7], len(row[0])))
 
-# 只读核对：确认会话数据未被触碰
-ns = con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
-nm = con.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-print("\033[32m✅ 会话数据未改动\033[0m  sessions=%d  messages=%d" % (ns, nm))
+after = {
+    "sessions": con.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],
+    "messages": con.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
+    "attachments": con.execute("SELECT COUNT(*) FROM message_attachments").fetchone()[0],
+    "favorites": con.execute("SELECT COUNT(*) FROM favorites").fetchone()[0],
+}
+changed = {k: (before[k], after[k]) for k in before if before[k] != after[k]}
+print()
+print("   会话数据改前 → 改后：")
+for k in before:
+    mark = "  " if before[k] == after[k] else "!!"
+    print("   %s %-12s %d → %d" % (mark, k, before[k], after[k]))
+if changed:
+    print("\033[31m❌ 检测到非预期的行数变化: %s\033[0m" % changed)
+    con.close()
+    sys.exit(23)          # 23 = 会话数据被意外改动
+print("\033[32m✅ 会话数据零改动（%d 张表逐一比对）\033[0m" % len(before))
 con.close()
 PY
 
@@ -135,10 +158,11 @@ if [ $RC -ne 0 ]; then
     case $RC in
         10) red "❌ 两次输入不一致，未做任何修改" ;;
         11) red "❌ 密码少于 8 位，未做任何修改" ;;
-        12) red "❌ 密码超过 72 字节（bcrypt 上限），未做任何修改" ;;
+        12) red "❌ 密码过长（超过 1024 字节），未做任何修改" ;;
         20) red "❌ 写库失败，正在回滚..." ;;
         21) red "❌ 影响行数异常，正在回滚..." ;;
         22) red "❌ 新哈希自校验失败，正在回滚..." ;;
+        23) red "❌ 检测到会话数据被意外改动，正在回滚..." ;;
         *)  red "❌ 未知错误 (code=$RC)，正在回滚..." ;;
     esac
     cp -p "$BAK" "$DB" || { red "❌ 回滚失败，数据库可能未恢复，请人工处理: $BAK"; exit $RC; }
@@ -148,33 +172,46 @@ fi
 
 # ---------- 4. 重启服务 ----------
 echo
+RESTART_RC=0
 if [ "$SKIP_RESTART" = "1" ]; then
     ylw "⏭  跳过重启（AIS_SKIP_RESTART=1）"
+    RESTART_RC=0
 elif ! command -v systemctl >/dev/null 2>&1; then
     ylw "⚠️  未找到 systemctl，请手动重启 AIS 服务"
+    RESTART_RC=3
 else
     export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
     if systemctl --user list-unit-files 2>/dev/null | grep -q "^${SERVICE}"; then
-        systemctl --user restart "$SERVICE" 2>/dev/null
+        systemctl --user restart "$SERVICE" 2>/dev/null || true
         sleep 2
         if systemctl --user is-active --quiet "$SERVICE"; then
             grn "✅ 服务已重启并运行中: $SERVICE"
+            RESTART_RC=0
         else
-            red "⚠️  服务未正常运行，最近日志:"
+            red "❌ 服务未正常运行: $SERVICE"
             systemctl --user status "$SERVICE" --no-pager -l 2>&1 | tail -12
             echo
-            ylw "数据库修改已完成（密码已生效），仅服务状态异常"
+            ylw "密码已在库中更新并生效，但服务未起来 —— 本次操作不算成功。"
+            ylw "排查后重跑本脚本即可（同密码重复设置无副作用），或手动重启服务。"
+            RESTART_RC=4
         fi
     else
-        ylw "⚠️  未找到 $SERVICE（systemctl --user），请手动重启 AIS 服务"
+        ylw "⚠️  未找到 $SERVICE（systemctl --user），无法确认服务状态"
+        RESTART_RC=3
     fi
 fi
 
 echo
 echo "=============================================="
-grn " 重置完成"
+if [ "$RESTART_RC" -eq 0 ]; then
+    grn " 重置完成"
+else
+    red " 密码已更新，但服务未确认运行（exit=$RESTART_RC）"
+fi
 echo "=============================================="
 echo " 账号    : $USERNAME"
 echo " 备份    : $BAK"
 echo " 回滚命令: cp -p $BAK $DB && systemctl --user restart $SERVICE"
 echo "=============================================="
+
+exit $RESTART_RC
