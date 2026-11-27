@@ -141,7 +141,8 @@ if [ $RC -ne 0 ]; then
         22) red "❌ 新哈希自校验失败，正在回滚..." ;;
         *)  red "❌ 未知错误 (code=$RC)，正在回滚..." ;;
     esac
-    cp -p "$BAK" "$DB" && ylw "↩️  数据库已回滚到: $BAK"
+    cp -p "$BAK" "$DB" || { red "❌ 回滚失败，数据库可能未恢复，请人工处理: $BAK"; exit $RC; }
+    ylw "↩️  数据库已回滚到: $BAK"
     exit $RC
 fi
 

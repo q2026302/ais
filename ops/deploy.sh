@@ -35,10 +35,19 @@ echo "  repo    : ${REPO}"
 echo "  bin dir : ${BIN_DIR}"
 echo "  service : ${SERVICE}"
 
+# 0. 凭据不进命令行参数
+#    curl 的 -H 会把 header 明文写进自身 argv，同机任何用户都能通过
+#    /proc/<pid>/cmdline 或 ps 看到。改用 -K - 从 stdin 读 header，
+#    token 只存在于本进程的管道里，不落 argv、不落磁盘。
+curl_auth() {
+  # 用法: curl_auth <curl 其余参数...>   （URL 由调用方给出）
+  printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/vnd.github+json"\n' \
+    "${TOKEN}" | curl -K - "$@"
+}
+
 # 1. 获取 Native Image artifact ID
 echo "[1/6] Fetching artifact info..."
-ARTIFACT_JSON=$(curl -sL -H "Authorization: Bearer ${TOKEN}" \
-  -H "Accept: application/vnd.github+json" \
+ARTIFACT_JSON=$(curl_auth -sL \
   "https://api.github.com/repos/${REPO}/actions/runs/${RUN_ID}/artifacts")
 ARTIFACT_ID=$(echo "${ARTIFACT_JSON}" | python3 -c "
 import sys, json
@@ -62,9 +71,7 @@ echo "[2/6] Downloading ${ARTIFACT_NAME}..."
 TMPDIR=$(mktemp -d /tmp/ais-deploy-XXXXXX)
 trap 'rm -rf "${TMPDIR}"' EXIT
 ZIP_PATH="${TMPDIR}/artifact.zip"
-curl -fsSL \
-  -H "Authorization: Bearer ${TOKEN}" \
-  -H "Accept: application/vnd.github+json" \
+curl_auth -fsSL \
   -o "${ZIP_PATH}" \
   "https://api.github.com/repos/${REPO}/actions/artifacts/${ARTIFACT_ID}/zip"
 python3 - "${ZIP_PATH}" "${TMPDIR}" <<'PYEOF'
@@ -84,20 +91,32 @@ fi
 # 3. 备份旧二进制
 echo "[3/6] Backing up old binary..."
 mkdir -p "${BIN_DIR}"
+HAD_PREVIOUS=0
 if [ -f "${BIN_DIR}/ais" ]; then
   cp "${BIN_DIR}/ais" "${BIN_DIR}/ais.build-${RUN_ID}.bak"
+  HAD_PREVIOUS=1
   echo "  Backup: ${BIN_DIR}/ais.build-${RUN_ID}.bak"
+else
+  echo "  首次部署（目标无旧二进制），无备份可生成"
 fi
 
 # 4. 清理旧备份（只保留最近 N 个）
+#    用 find -print0 + sort -z 处理含空格的路径；列表为空时不会误删。
 echo "[4/6] Pruning old backups (keep ${KEEP})..."
-BACKUPS=$(ls -t "${BIN_DIR}"/ais.build-*.bak 2>/dev/null || true)
-COUNT=$(printf '%s\n' "${BACKUPS}" | grep -c . || true)
-if [ "${COUNT}" -gt "${KEEP}" ]; then
-  DEL=$((COUNT - KEEP))
-  echo "  Removing ${DEL} old backup(s)..."
-  printf '%s\n' "${BACKUPS}" | tail -n "${DEL}" | xargs -r rm -v
+PRUNED=0
+if [ "${HAD_PREVIOUS}" -eq 1 ]; then
+  mapfile -d '' -t BACKUPS < <(
+    find "${BIN_DIR}" -maxdepth 1 -type f -name 'ais.build-*.bak' -printf '%T@ %p\0' 2>/dev/null \
+      | sort -z -rn | cut -z -d' ' -f2-
+  )
+  COUNT=${#BACKUPS[@]}
+  if [ "${COUNT}" -gt "${KEEP}" ]; then
+    for ((i = KEEP; i < COUNT; i++)); do
+      rm -v -- "${BACKUPS[$i]}" && PRUNED=$((PRUNED + 1))
+    done
+  fi
 fi
+echo "  Pruned ${PRUNED} old backup(s); kept ${KEEP}."
 
 # 5. 替换二进制
 echo "[5/6] Replacing binary..."
@@ -120,7 +139,11 @@ else
   echo "ERROR: Service ${SERVICE} failed to start" >&2
   systemctl --user status "${SERVICE}" --no-pager 2>&1 | head -20 >&2
   echo "" >&2
-  echo "回滚: cp -p ${BIN_DIR}/ais.build-${RUN_ID}.bak ${BIN_DIR}/ais && systemctl --user restart ${SERVICE}" >&2
+  if [ "${HAD_PREVIOUS}" -eq 1 ]; then
+    echo "回滚: cp -p ${BIN_DIR}/ais.build-${RUN_ID}.bak ${BIN_DIR}/ais && systemctl --user restart ${SERVICE}" >&2
+  else
+    echo "本次为首次部署，无旧二进制可回滚；修复服务问题后重跑本脚本即可。" >&2
+  fi
   exit 1
 fi
 

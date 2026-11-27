@@ -139,8 +139,21 @@ def repair(db, orphans, from_backup):
 
     stamp = datetime.datetime.now().strftime("%Y%m%d%H%M%S")
     pre = "%s.bak-%s-pre-doctor" % (db, stamp)
+    # 同名备份可能在同一秒内重复运行产生，加 PID 后缀避免覆盖已有备份
+    if os.path.exists(pre):
+        pre = "%s-%d" % (pre, os.getpid())
     shutil.copy2(db, pre)
     print("\n已备份当前库 → %s" % pre)
+
+    # WAL 模式下主库文件可能不含最新已提交页；本轮修复只补行、不依赖读快照，
+    # 但回滚时若把旧主库文件覆盖回去会丢掉 -wal 里的内容，故提前提示。
+    wal = db + "-wal"
+    if os.path.exists(wal) and os.path.getsize(wal) > 0:
+        print("⚠️  检测到 %s (%d 字节)：库处于 WAL 模式且有未 checkpoint 的内容。"
+              % (os.path.basename(wal), os.path.getsize(wal)))
+        print("    本次修复走的是活连接事务，不受影响；但若需用 %s 回滚，"
+              % os.path.basename(pre))
+        print("    必须先停服务再连同 -wal/-shm 一起处理，不能只覆盖主库文件。")
 
     con = sqlite3.connect(db)
     bak = sqlite3.connect("file:%s?mode=ro" % from_backup, uri=True)
@@ -152,6 +165,23 @@ def repair(db, orphans, from_backup):
             print("❌ 源备份与当前库的 sessions 表结构不一致，中止")
             print("   当前: %s" % cols)
             print("   备份: %s" % bak_cols)
+            return False
+
+        # 列名相同不代表结构兼容：逐个比对声明的类型 / NOT NULL / 默认值 / 主键
+        def schema_signature(cursor):
+            return {
+                r[1]: (str(r[2]).upper(), r[3], r[4], r[5])
+                for r in cursor.execute("PRAGMA table_info(sessions)")
+            }
+
+        sig_cur = schema_signature(cur)
+        sig_bak = schema_signature(bak.cursor())
+        diff = {k: (sig_bak.get(k), sig_cur.get(k))
+                for k in set(sig_bak) | set(sig_cur) if sig_bak.get(k) != sig_cur.get(k)}
+        if diff:
+            print("❌ 源备份与当前库的 sessions 列定义不一致，中止（可能丢失约束/类型）")
+            for k, (from_bak, to_cur) in sorted(diff.items()):
+                print("   %-24s 备份=%s  当前=%s" % (k, from_bak, to_cur))
             return False
 
         inserted, skipped = [], []
@@ -167,17 +197,23 @@ def repair(db, orphans, from_backup):
                 % (",".join(cols), ",".join("?" * len(cols))), row
             )
             inserted.append(sid)
+
+        # 全有或全无：补完后若仍有孤儿（备份覆盖不全），整笔回滚，
+        # 不允许留下「部分修复」的中间态。
+        remaining = collect_orphans(cur)
+        if remaining:
+            con.rollback()
+            print("❌ 备份覆盖不全，仍有孤儿: %s" % remaining)
+            print("   已整笔回滚，目标库未发生任何改动。")
+            print("   请换一个覆盖全部历史会话的备份再试。")
+            return False
+
         con.commit()
         print("✅ 补入 %d 行: %s" % (len(inserted), inserted))
         if skipped:
-            print("⚠️  备份中不存在、未补入: %s" % skipped)
-
-        # 自校验
-        remaining = collect_orphans(cur)
-        print("\n自校验：剩余孤儿 session_id = %s" % (remaining or "无"))
-        if remaining:
-            print("⚠️  仍有孤儿（备份覆盖不全），但本次补入的行已提交")
-        return not remaining
+            print("   备份中不存在、未补入: %s" % skipped)
+        print("\n自校验：剩余孤儿 session_id = 无")
+        return True
     except Exception as exc:  # noqa: BLE001
         con.rollback()
         print("❌ 修复失败，已回滚: %s" % exc)
