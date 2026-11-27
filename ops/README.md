@@ -1,0 +1,58 @@
+# 运维脚本（ops）
+
+这里放 AIS 生产环境的运维脚本。**所有脚本都纳入 Git 管理** —— 改动必须走提交、审查、CI，
+不允许再直接在服务器上编辑运行、绕过评审。
+
+## 脚本清单
+
+| 脚本 | 用途 | 是否写库 | 失败影响 |
+|---|---|---|---|
+| `deploy.sh` | 在目标服务器拉取 GitHub Actions 的 Native Image 产物并部署 | 否（只换二进制 + 重启服务） | 服务启动失败时打印回滚命令 |
+| `reset_password.sh` | 重置指定账号的密码 | 只写 `app_users.password_hash` 一处 | 任一步失败自动用备份回滚 |
+| `check_password.sh` | 只读自检：库里哈希是否符合前端约定 | 否（只 SELECT） | 无副作用 |
+| `session_data_doctor.py` | 只读体检 + 可选修复：会话行与消息的孤儿关系 | 仅在 `--apply` 时补缺失会话行 | 默认 dry-run；`--apply` 前自动备份 |
+
+## 通用约定
+
+- **DB 路径**统一走 `AIS_DB`，默认 `$HOME/ais/data/ais.db`。
+- **服务名**统一走 `AIS_SERVICE`，默认 `ai-image-studio`。
+- 所有脚本在写库前先 `cp -p` 备份，失败路径打印可执行的回滚命令。
+- 脚本内不写死主机地址、端口、数据库密码、token。凭据一律从环境变量读。
+- 交互式密码输入用 `getpass`，不出现在命令行参数、不回显、不落盘。
+
+## reset_password.sh 的行为边界（重要）
+
+**只重置密码，不动会话数据。**
+
+历史事故：早期版本在重置密码后还执行了
+`DELETE FROM sessions WHERE user_id=(SELECT id FROM app_users WHERE username=?)`，
+只删 `sessions` 父行、没有删 `messages` / `message_attachments`，
+导致 13 个会话行消失、633 条消息成为孤儿。连锁后果：
+
+1. 侧栏只显示剩下的会话，历史消息无法访问
+2. `sessions` 表无 `AUTOINCREMENT`，删行后新会话复用旧 id → 新会话显示别人的历史消息
+3. `Message.session` 是 EAGER 的 `@ManyToOne`，加载到孤儿行抛 `EntityNotFoundException` →
+   任何会话都删不掉（HTTP 500）
+
+因此该脚本**只允许更新 `app_users` 一行**。若确实需要清理某个账号的会话，
+在应用内删除（走正常业务逻辑，会同时处理消息与附件引用），不要用脚本直接操作。
+
+脚本末尾会以只读方式打印 `sessions` / `messages` 行数，作为"数据未被触碰"的当场证据。
+
+## deploy.sh 的凭据
+
+`GITHUB_TOKEN` 由调用方提供（GitHub App installation token）。脚本本身不签发 token、
+不缓存 token、不在日志里回显 token。
+
+```bash
+TOKEN=$(printf 'protocol=https\nhost=github.com\n\n' | ~/cert/github/git-credential-gh-app | sed -n 's/^password=//p')
+ssh <server> "GITHUB_TOKEN='${TOKEN}' ~/ais/ops/deploy.sh <run-id>"
+```
+
+## 部署后校验
+
+```bash
+curl -sk "http://127.0.0.1:${AIS_PORT:-11111}${AIS_CONTEXT:-/ais}/api/version"
+```
+
+返回的 `commit` 必须与本次 CI 的 commit SHA 一致，否则不算部署成功。
