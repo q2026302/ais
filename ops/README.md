@@ -11,6 +11,7 @@
 | `reset_password.sh` | 重置指定账号的密码 | 只写 `app_users` 表的一行（`password_hash` + `updated_at`） | 任一步失败自动用备份回滚 |
 | `check_password.sh` | 只读自检：库里哈希是否符合前端约定 | 否（只 SELECT） | 无副作用 |
 | `session_data_doctor.py` | 只读体检 + 可选修复：会话行与消息的孤儿关系 | 仅在 `--apply` 时补缺失会话行 | 默认 dry-run；`--apply` 前自动备份 |
+| `cleanup_orphan_attachments.py` | 只读体检 + 可选清理：uploads 下无数据库引用的孤儿附件 | 否（仅删除文件，不写库） | 默认 dry-run；`--apply` 才删除文件并清空子目录 |
 
 ## 通用约定
 
