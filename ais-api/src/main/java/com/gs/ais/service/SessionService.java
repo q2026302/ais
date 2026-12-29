@@ -28,15 +28,18 @@ public class SessionService {
     private final MessageRepository messageRepository;
     private final AppUserRepository appUserRepository;
     private final GeneratedImageFileService generatedImageFileService;
+    private final AttachmentFileService attachmentFileService;
 
     public SessionService(SessionRepository sessionRepository,
                           MessageRepository messageRepository,
                           AppUserRepository appUserRepository,
-                          GeneratedImageFileService generatedImageFileService) {
+                          GeneratedImageFileService generatedImageFileService,
+                          AttachmentFileService attachmentFileService) {
         this.sessionRepository = sessionRepository;
         this.messageRepository = messageRepository;
         this.appUserRepository = appUserRepository;
         this.generatedImageFileService = generatedImageFileService;
+        this.attachmentFileService = attachmentFileService;
     }
 
     @Transactional(readOnly = true)
@@ -229,6 +232,7 @@ public class SessionService {
                 generatedImageFileService.deleteIfUnreferenced(msg.getImageUrl(), deletedMessageIds);
             }
         }
+        attachmentFileService.deleteAttachmentsForMessages(messages, deletedMessageIds);
 
         // Delete messages then session
         messageRepository.deleteBySessionId(id);

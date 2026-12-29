@@ -19,7 +19,6 @@ import com.gs.ais.security.AuthContext;
 import com.gs.ais.util.LlmErrorMessageUtils;
 import com.gs.ais.util.ModelProviderNames;
 import com.gs.ais.util.PureThumbnail;
-import com.gs.ais.util.ReferenceFileUrls;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -56,6 +55,7 @@ public class ImageGenerationService {
     private final ImageGenerationQueueService imageGenerationQueueService;
     private final AppUserRepository appUserRepository;
     private final GeneratedImageFileService generatedImageFileService;
+    private final AttachmentFileService attachmentFileService;
     private final SessionProviderResolver sessionProviderResolver;
 
     private final Path uploadDir;
@@ -72,6 +72,7 @@ public class ImageGenerationService {
                                   ImageGenerationQueueService imageGenerationQueueService,
                                   AppUserRepository appUserRepository,
                                   GeneratedImageFileService generatedImageFileService,
+                                  AttachmentFileService attachmentFileService,
                                   SessionProviderResolver sessionProviderResolver,
                                   StoragePaths storagePaths) {
         this.llmClient = llmClient;
@@ -85,6 +86,7 @@ public class ImageGenerationService {
         this.imageGenerationQueueService = imageGenerationQueueService;
         this.appUserRepository = appUserRepository;
         this.generatedImageFileService = generatedImageFileService;
+        this.attachmentFileService = attachmentFileService;
         this.sessionProviderResolver = sessionProviderResolver;
         this.uploadDir = storagePaths.uploadDir();
         this.attachmentDir = storagePaths.attachmentDir();
@@ -779,36 +781,11 @@ public class ImageGenerationService {
             generatedImageFileService.deleteIfUnreferenced(message.getImageUrl(), Set.of(message.getId()));
         }
 
-        // 2. Delete associated attachment records. The physical file is removed only
-        //    when no other record references it: de-duplication shares one physical
-        //    file across multiple records, so a blindly deleted file could break a
-        //    still-live attachment elsewhere. A surviving draw-request message that
-        //    reuses this attachment via reference_file_urls also keeps the bytes.
+        // 2. Collect filenames before deleting records (which may flush), then
+        //    remove records and unreferenced physical files.
         List<Attachment> attachments = attachmentRepository.findByMessageId(messageId);
-        List<String> referenceValues = messageRepository.findMessagesWithReferenceFileUrls().stream()
-                .filter(other -> other.getId() == null || !java.util.Objects.equals(other.getId(), messageId))
-                .map(Message::getReferenceFileUrls)
-                .toList();
-        for (Attachment attachment : attachments) {
-            String filename = attachment.getFilename();
-            boolean referencedByReferenceUrls = filename != null
-                    && ReferenceFileUrls.containsPath(referenceValues, "/api/attachments/" + filename);
-            // A work-library snapshot may reference this attachment as a reference
-            // image; the saved work must keep working after the message is deleted.
-            boolean referencedByFavorites = filename != null
-                    && generatedImageFileService.isReferencedByFavorites("/api/attachments/" + filename);
-            boolean otherReference = filename != null
-                    && attachmentRepository.findByFilename(filename).stream()
-                        .anyMatch(other -> !java.util.Objects.equals(other.getId(), attachment.getId()));
-            attachmentRepository.delete(attachment);
-            if (!otherReference && !referencedByReferenceUrls && !referencedByFavorites && filename != null) {
-                try {
-                    Files.deleteIfExists(attachmentDir.resolve(filename));
-                } catch (IOException e) {
-                    log.warn("Failed to delete attachment file {}: {}", filename, e.getMessage());
-                }
-            }
-        }
+        attachmentFileService.deleteAttachmentsForMessage(message, attachments, Set.of(messageId));
+        attachments.forEach(attachmentRepository::delete);
 
         // 3. Soft-delete: mark as deleted so incremental-sync clients can detect the tombstone.
         message.setDeleted(true);
