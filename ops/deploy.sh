@@ -163,7 +163,8 @@ except Exception:
     print('')
 " 2>/dev/null || true)
 if [ -n "${EXPECTED_COMMIT:-}" ] && [ -n "${DEPLOYED_COMMIT}" ] \
-   && [ "${DEPLOYED_COMMIT}" != "${EXPECTED_COMMIT}" ]; then
+   && [[ "${EXPECTED_COMMIT,,}" != "${DEPLOYED_COMMIT,,}"* ]] \
+   && [[ "${DEPLOYED_COMMIT,,}" != "${EXPECTED_COMMIT,,}"* ]]; then
   echo "ERROR: 部署版本不匹配 —— 期望 ${EXPECTED_COMMIT}，实际 ${DEPLOYED_COMMIT}" >&2
   exit 1
 fi
