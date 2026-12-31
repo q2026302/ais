@@ -23,12 +23,12 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
     @Query(value = """
             select s.id
             from sessions s
-            where (:sessionId is null or s.id = :sessionId)
+            where (instr(lower(coalesce(s.title, '')), lower(:query)) > 0
+                or (:numericId is not null and s.id = :numericId))
+              and (:sessionId is null or s.id = :sessionId)
               and (:ownerId is null or s.user_id = :ownerId)
               and (:fromTime is null or s.created_at >= :fromTime)
               and (:toTime is null or s.created_at <= :toTime)
-              and (instr(lower(coalesce(s.title, '')), lower(:query)) > 0
-                or (:numericId is not null and s.id = :numericId))
             order by
               case
                 when :sortMode = 'relevance'
@@ -55,12 +55,12 @@ public interface SessionRepository extends JpaRepository<Session, Long> {
     @Query(value = """
             select count(*)
             from sessions s
-            where (:sessionId is null or s.id = :sessionId)
+            where (instr(lower(coalesce(s.title, '')), lower(:query)) > 0
+                or (:numericId is not null and s.id = :numericId))
+              and (:sessionId is null or s.id = :sessionId)
               and (:ownerId is null or s.user_id = :ownerId)
               and (:fromTime is null or s.created_at >= :fromTime)
               and (:toTime is null or s.created_at <= :toTime)
-              and (instr(lower(coalesce(s.title, '')), lower(:query)) > 0
-                or (:numericId is not null and s.id = :numericId))
             """, nativeQuery = true)
     long countSearchSessions(@Param("query") String query,
                              @Param("numericId") Long numericId,
