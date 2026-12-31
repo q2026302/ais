@@ -76,6 +76,7 @@ export const useSessionStore = defineStore('session', () => {
   const sessions = ref<Session[]>([])
   const activeSessionId = ref<number | null>(null)
   const selectionTargetId = ref<number | null>(null)
+  const focusMessageId = ref<number | null>(null)
   const messages = ref<Message[]>([])
   // Per-session message cache: id → { messages snapshot, maxUpdatedAt }.
   // Enables incremental ?since= fetches on repeated selectSession calls.
@@ -695,6 +696,14 @@ export const useSessionStore = defineStore('session', () => {
     selectionTargetId.value = null
     activeSessionId.value = null
     messages.value = []
+  }
+
+  function requestMessageFocus(messageId: number) {
+    focusMessageId.value = messageId
+  }
+
+  function clearMessageFocus() {
+    focusMessageId.value = null
   }
 
   async function reloadSessionIfCurrent(sessionId: number) {
@@ -1374,6 +1383,7 @@ export const useSessionStore = defineStore('session', () => {
     sortedSessions,
     activeSessionId,
     selectionTargetId,
+    focusMessageId,
     messages,
     loading,
     canCancel,
@@ -1395,6 +1405,8 @@ export const useSessionStore = defineStore('session', () => {
     deleteSession,
     selectSession,
     clearActiveSession,
+    requestMessageFocus,
+    clearMessageFocus,
     generate,
     chat,
     draw,

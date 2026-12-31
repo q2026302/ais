@@ -6,10 +6,12 @@ import {
   Delete,
   EditPen,
   Plus,
+  Search,
   Top,
   ChatDotRound,
 } from '@element-plus/icons-vue'
 import { useSessionStore } from '@/stores/session'
+import { useSearchStore } from '@/stores/search'
 import type { Session } from '@/types'
 import { formatRelativeSessionTime } from '@/utils/dateTime'
 import { useLongPress } from '@/composables/useLongPress'
@@ -19,11 +21,11 @@ defineOptions({
 })
 
 const store = useSessionStore()
+const searchStore = useSearchStore()
 const route = useRoute()
 const router = useRouter()
 
 const entryPrefix = computed(() => route.meta.mobileEntry ?? 'mobile')
-const sessionQuery = ref('')
 const loadingList = ref(false)
 
 const actionVisible = ref(false)
@@ -36,17 +38,6 @@ const {
   cancelLongPress,
   finishLongPress,
 } = useLongPress()
-
-const filteredSessions = computed(() => {
-  const keyword = sessionQuery.value.trim().toLowerCase()
-  const list = store.sortedSessions
-  if (!keyword) return list
-  return list.filter((session) => {
-    const title = (session.title || '新建会话').toLowerCase()
-    const idText = String(session.id)
-    return title.includes(keyword) || idText.includes(keyword)
-  })
-})
 
 function sessionTime(session: Session) {
   const last = store.getLastMessage(session.id)
@@ -73,6 +64,10 @@ async function refreshSessions() {
   } finally {
     loadingList.value = false
   }
+}
+
+function openSearch() {
+  searchStore.open()
 }
 
 async function createNewSession() {
@@ -185,16 +180,11 @@ onMounted(() => {
     </div>
 
     <div class="sessions-toolbar">
-      <label class="session-search">
+      <button type="button" class="session-search" @click="openSearch">
         <span class="sr-only">搜索会话</span>
-        <input
-          v-model="sessionQuery"
-          type="search"
-          placeholder="搜索会话名称或编号"
-          enterkeyhint="search"
-          autocomplete="off"
-        >
-      </label>
+        <Search />
+        <span>搜索消息、提示词、图片…</span>
+      </button>
       <button type="button" class="new-session-btn" @click="createNewSession">
         <Plus /> 新建会话
       </button>
@@ -204,9 +194,9 @@ onMounted(() => {
       <strong>正在加载会话…</strong>
     </div>
 
-    <div v-else-if="filteredSessions.length" class="session-list">
+    <div v-else-if="store.sortedSessions.length" class="session-list">
       <button
-        v-for="session in filteredSessions"
+        v-for="session in store.sortedSessions"
         :key="session.id"
         type="button"
         class="session-row"
@@ -238,16 +228,9 @@ onMounted(() => {
     </div>
 
     <div v-else class="center-state sessions-empty">
-      <strong>{{ sessionQuery.trim() ? '没有匹配的会话' : '还没有会话' }}</strong>
-      <p>
-        {{
-          sessionQuery.trim()
-            ? '试试其他关键词，或清空搜索。'
-            : '新建一个会话开始创作。'
-        }}
-      </p>
-      <button v-if="!sessionQuery.trim()" type="button" @click="createNewSession">新建会话</button>
-      <button v-else type="button" class="ghost" @click="sessionQuery = ''">清空搜索</button>
+      <strong>还没有会话</strong>
+      <p>新建一个会话开始创作。</p>
+      <button type="button" @click="createNewSession">新建会话</button>
       <button v-if="!store.sessions.length" type="button" class="ghost" @click="refreshSessions">刷新列表</button>
     </div>
 
@@ -336,17 +319,17 @@ onMounted(() => {
 }
 
 .session-search {
-  display: block;
+  display: flex;
   min-width: 0;
   flex: 1;
-}
-
-.session-search input {
-  width: 100%;
   min-height: 40px;
+  align-items: center;
+  gap: 8px;
   padding: 0 12px;
   color: #3a4665;
   font-size: 13px;
+  text-align: left;
+  cursor: pointer;
   border: 1px solid #e4e8f1;
   border-radius: 12px;
   background: #fff;
@@ -354,9 +337,16 @@ onMounted(() => {
   box-sizing: border-box;
 }
 
-.session-search input:focus {
+.session-search:focus-visible {
   border-color: #c5cef8;
   box-shadow: 0 0 0 3px rgba(95, 112, 232, .12);
+}
+
+.session-search :deep(svg) {
+  flex: 0 0 auto;
+  width: 15px;
+  height: 15px;
+  color: #8590aa;
 }
 
 .new-session-btn {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onActivated, onDeactivated, nextTick, watch, h } from 'vue'
+import { computed, ref, onMounted, onActivated, onDeactivated, onBeforeUnmount, nextTick, watch, h } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Menu, RefreshRight } from '@element-plus/icons-vue'
 import { useSessionStore } from '@/stores/session'
@@ -46,6 +46,7 @@ const initialized = ref(false)
 const sidebarOpen = ref(false)
 const refreshing = ref(false)
 const composerFullscreen = ref(false)
+let messageFocusTimer: ReturnType<typeof setTimeout> | null = null
 
 /**
  * 会话默认对话模型（持久写入会话）。临时切换由 ChatInput 的输入框下拉框负责，
@@ -171,6 +172,28 @@ onActivated(async () => {
 
 watch(() => store.messages.length, () => {
   nextTick(updateScrollToBottomVisibility)
+})
+
+watch(
+  [() => store.focusMessageId, () => store.messages.length],
+  async ([messageId]) => {
+    if (messageId == null) return
+    await nextTick()
+    const target = document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+    store.clearMessageFocus()
+    if (!target) return
+    target.scrollIntoView({ block: 'center' })
+    target.classList.add('message-search-hit')
+    if (messageFocusTimer) clearTimeout(messageFocusTimer)
+    messageFocusTimer = setTimeout(() => {
+      target.classList.remove('message-search-hit')
+      messageFocusTimer = null
+    }, 2500)
+  },
+)
+
+onBeforeUnmount(() => {
+  if (messageFocusTimer) clearTimeout(messageFocusTimer)
 })
 
 type ChatInputPayload = {
@@ -881,6 +904,17 @@ async function forceRefresh() {
   overflow-y: auto;
   padding: 28px clamp(20px, 4vw, 56px) 18px;
   scroll-behavior: smooth;
+}
+
+.messages :deep(.message-search-hit) {
+  position: relative;
+  border-radius: 14px;
+  animation: message-search-highlight 2.5s ease-out;
+}
+
+@keyframes message-search-highlight {
+  0%, 35% { background: rgba(255, 221, 115, .36); box-shadow: 0 0 0 5px rgba(255, 209, 77, .2); }
+  100% { background: transparent; box-shadow: 0 0 0 5px transparent; }
 }
 
 /* Collapse the message list while the composer is expanded so ChatInput can

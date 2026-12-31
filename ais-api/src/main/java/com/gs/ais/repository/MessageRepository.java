@@ -54,6 +54,80 @@ public interface MessageRepository extends JpaRepository<Message, Long> {
 
     List<Message> findBySessionIdInOrderByCreatedAtAsc(List<Long> sessionIds);
 
+    @Query(value = """
+            select m.id
+            from messages m
+            join sessions s on s.id = m.session_id
+            where m.deleted = 0
+              and ((:kind = 'image' and m.image_url is not null and m.image_url <> '')
+                or (:kind = 'message' and (m.image_url is null or m.image_url = '')))
+              and (:sessionId is null or s.id = :sessionId)
+              and (:ownerId is null or s.user_id = :ownerId)
+              and (:status is null or m.status = :status)
+              and (:fromTime is null or m.created_at >= :fromTime)
+              and (:toTime is null or m.created_at <= :toTime)
+              and (:favorite is null
+                or (:favorite = true and exists (select 1 from favorites f
+                    where f.user_id = :favoriteUserId and f.message_id = m.id))
+                or (:favorite = false and not exists (select 1 from favorites f
+                    where f.user_id = :favoriteUserId and f.message_id = m.id)))
+              and (instr(lower(coalesce(m.draw_prompt, '')), lower(:query)) > 0
+                or instr(lower(coalesce(m.content, '')), lower(:query)) > 0)
+            order by
+              case when :sortMode = 'relevance'
+                    and instr(lower(coalesce(m.draw_prompt, '')), lower(:query)) > 0 then 0
+                   when :sortMode = 'relevance' then 1
+                   else 0 end,
+              m.created_at desc,
+              m.id desc
+            limit :limit offset :offset
+            """, nativeQuery = true)
+    List<Long> searchMessageIds(@Param("kind") String kind,
+                                @Param("query") String query,
+                                @Param("sessionId") Long sessionId,
+                                @Param("ownerId") Long ownerId,
+                                @Param("status") String status,
+                                @Param("fromTime") LocalDateTime fromTime,
+                                @Param("toTime") LocalDateTime toTime,
+                                @Param("favorite") Boolean favorite,
+                                @Param("favoriteUserId") Long favoriteUserId,
+                                @Param("sortMode") String sortMode,
+                                @Param("limit") int limit,
+                                @Param("offset") long offset);
+
+    @Query(value = """
+            select count(*)
+            from messages m
+            join sessions s on s.id = m.session_id
+            where m.deleted = 0
+              and ((:kind = 'image' and m.image_url is not null and m.image_url <> '')
+                or (:kind = 'message' and (m.image_url is null or m.image_url = '')))
+              and (:sessionId is null or s.id = :sessionId)
+              and (:ownerId is null or s.user_id = :ownerId)
+              and (:status is null or m.status = :status)
+              and (:fromTime is null or m.created_at >= :fromTime)
+              and (:toTime is null or m.created_at <= :toTime)
+              and (:favorite is null
+                or (:favorite = true and exists (select 1 from favorites f
+                    where f.user_id = :favoriteUserId and f.message_id = m.id))
+                or (:favorite = false and not exists (select 1 from favorites f
+                    where f.user_id = :favoriteUserId and f.message_id = m.id)))
+              and (instr(lower(coalesce(m.draw_prompt, '')), lower(:query)) > 0
+                or instr(lower(coalesce(m.content, '')), lower(:query)) > 0)
+            """, nativeQuery = true)
+    long countSearchMessages(@Param("kind") String kind,
+                             @Param("query") String query,
+                             @Param("sessionId") Long sessionId,
+                             @Param("ownerId") Long ownerId,
+                             @Param("status") String status,
+                             @Param("fromTime") LocalDateTime fromTime,
+                             @Param("toTime") LocalDateTime toTime,
+                             @Param("favorite") Boolean favorite,
+                             @Param("favoriteUserId") Long favoriteUserId);
+
+    @Query("select m from Message m where m.id in :ids")
+    List<Message> findAllByIdIn(@Param("ids") Collection<Long> ids);
+
     /**
      * Latest message per session (max identity id). Used to populate session list
      * lastMessageAt / lastMessagePreview without loading full histories.

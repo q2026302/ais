@@ -170,7 +170,7 @@ function toggleFavorite() {
 </script>
 
 <template>
-  <div class="message" :class="[message.role.toLowerCase(), messageTypeClass]">
+  <div class="message" :data-message-id="message.id" :class="[message.role.toLowerCase(), messageTypeClass]">
     <div class="avatar">
       {{ message.role === 'USER' ? '👤' : (message.messageType === 'DRAW_RESPONSE' ? '🎨' : '🤖') }}
     </div>

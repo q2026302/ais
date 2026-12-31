@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { ArrowLeft, MagicStick, Setting, SwitchButton, User } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
+import { useSearchStore } from '@/stores/search'
+import SearchDialog from '@/components/SearchDialog.vue'
 import {
   getMobileWorkspaceSource,
   mobileWorkspaceLocation,
@@ -13,6 +15,7 @@ import {
 const router = useRouter()
 const route = useRoute()
 const auth = useAuthStore()
+const searchStore = useSearchStore()
 const isEmbedded = computed(() => route.meta.embedded === true)
 const showChrome = computed(() => !isEmbedded.value && route.name !== 'login')
 const mobileSource = computed(() => getMobileWorkspaceSource(route))
@@ -42,6 +45,16 @@ async function handleLogout() {
   const redirect = mobileSource.value ? mobileWorkspacePath(mobileSource.value) : undefined
   await router.replace({ name: 'login', query: redirect ? { redirect } : undefined })
 }
+
+function handleSearchShortcut(event: KeyboardEvent) {
+  if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return
+  if (event.key.toLowerCase() !== 'k') return
+  event.preventDefault()
+  searchStore.open()
+}
+
+onMounted(() => window.addEventListener('keydown', handleSearchShortcut))
+onBeforeUnmount(() => window.removeEventListener('keydown', handleSearchShortcut))
 </script>
 
 <template>
@@ -133,6 +146,7 @@ async function handleLogout() {
         </router-view>
       </el-main>
     </el-container>
+    <SearchDialog />
   </div>
 </template>
 
@@ -272,6 +286,9 @@ a:focus-visible,
   background: transparent;
 }
 .el-dialog { border-radius: 20px; overflow: hidden; box-shadow: 0 24px 80px rgba(29, 43, 98, .22); }
+.search-dialog-overlay .el-dialog__body { padding: 18px 24px 20px; }
+.search-dialog-overlay .el-dialog__header { padding: 18px 20px 16px; }
+.search-dialog-overlay .el-dialog__footer { padding: 12px 24px 18px; }
 .el-dialog__header { margin-right: 0; padding: 20px 24px 16px; border-bottom: 1px solid var(--app-border); }
 .el-dialog__body { padding: 22px 24px; }
 .el-dialog__footer { padding: 14px 24px 20px; border-top: 1px solid var(--app-border); }

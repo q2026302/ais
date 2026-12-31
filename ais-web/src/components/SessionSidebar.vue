@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { ChatDotRound, Close, Collection, Delete, Expand, Fold, Plus } from '@element-plus/icons-vue'
+import { ChatDotRound, Close, Collection, Delete, Expand, Fold, Plus, Search } from '@element-plus/icons-vue'
 import { ElMessageBox } from 'element-plus'
 import { useSessionStore } from '@/stores/session'
+import { useSearchStore } from '@/stores/search'
 import { formatRelativeSessionTime } from '@/utils/dateTime'
 
 const store = useSessionStore()
+const searchStore = useSearchStore()
 
 const props = withDefaults(defineProps<{ mobileOpen?: boolean; activeView?: 'conversation' | 'works' }>(), {
   mobileOpen: false,
@@ -98,6 +100,11 @@ async function handleDelete(id: number) {
 function formatTime(dateStr: string): string {
   return formatRelativeSessionTime(dateStr, '')
 }
+
+function openSearch() {
+  emit('close')
+  searchStore.open()
+}
 </script>
 
 <template>
@@ -168,6 +175,11 @@ function formatTime(dateStr: string): string {
           </el-button>
         </div>
       </div>
+      <button class="sidebar-search" type="button" @click="openSearch" @focus="openSearch">
+        <el-icon><Search /></el-icon>
+        <span>搜索消息、提示词、图片…</span>
+        <kbd>⌘ K</kbd>
+      </button>
       <div class="session-list">
         <div
           v-for="s in sessions"
@@ -301,6 +313,55 @@ function formatTime(dateStr: string): string {
 .collapse-btn { color: #7a84a0; }
 .collapse-btn:hover { color: #4e62d2; background: #eef1ff; }
 .mobile-close { display: none; }
+
+.sidebar-search {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 12px 2px;
+  padding: 9px 10px;
+  color: #8b95ad;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  border: 1px solid #e1e5f2;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, .68);
+  transition: color .16s ease, border-color .16s ease, box-shadow .16s ease;
+}
+
+.sidebar-search:hover,
+.sidebar-search:focus-visible {
+  color: #5365d0;
+  border-color: #cbd3fa;
+  outline: 0;
+  box-shadow: 0 0 0 3px rgba(82, 103, 246, .1);
+}
+
+.sidebar-search span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sidebar-search kbd {
+  padding: 2px 5px;
+  color: #9ba4b8;
+  font: inherit;
+  font-size: 9px;
+  border: 1px solid #e0e4ef;
+  border-radius: 5px;
+  background: #f8f9fc;
+}
+
+.sidebar-search .el-icon {
+  flex: 0 0 auto;
+  font-size: 14px;
+}
 
 :global(body.sidebar-resizing) {
   cursor: col-resize;

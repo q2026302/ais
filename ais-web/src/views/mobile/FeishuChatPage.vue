@@ -108,6 +108,7 @@ const selectedChatProviderId = ref<number | null>(null)
 const defaultChatProviderId = ref<number | null>(null)
 const defaultImageProviderId = ref<number | null>(null)
 const selectedImageProviderId = ref<number | null>(null)
+let messageFocusTimer: ReturnType<typeof setTimeout> | null = null
 /**
  * 绘画参数直接读**会话存储值**（store.drawSettings，注册表默认值已补齐）：
  * 唯一来源，不做本地工作副本，也不按选项集静默校正。写入成功后 store 回流，
@@ -120,6 +121,7 @@ const originalTitle = document.title
 const isDev = import.meta.env.DEV
 let disposed = false
 let selectionGeneration = 0
+let pendingFocusMessageId: number | null = null
 
 const {
   longPressTriggered,
@@ -363,6 +365,14 @@ function routeSessionId(): number | null {
   return Number.isFinite(id) && id > 0 ? id : null
 }
 
+function routeMessageFocusId(): number | null {
+  const raw = route.query.focusMessageId
+  const value = Array.isArray(raw) ? raw[0] : raw
+  if (typeof value !== 'string' || !/^\d+$/.test(value)) return null
+  const messageId = Number(value)
+  return Number.isSafeInteger(messageId) && messageId > 0 ? messageId : null
+}
+
 function beginSelection() {
   selectionGeneration += 1
   return selectionGeneration
@@ -370,6 +380,18 @@ function beginSelection() {
 
 function isCurrentSelection(generation: number) {
   return !disposed && selectionGeneration === generation
+}
+
+function queueRouteMessageFocus() {
+  const messageId = routeMessageFocusId()
+  if (messageId != null) pendingFocusMessageId = messageId
+}
+
+function applyPendingMessageFocus() {
+  if (pendingFocusMessageId == null) return
+  const messageId = pendingFocusMessageId
+  pendingFocusMessageId = null
+  store.requestMessageFocus(messageId)
 }
 
 async function selectCurrentSession(sessionId: number, generation: number) {
@@ -385,6 +407,7 @@ async function navigateToSession(id: number) {
 
 async function initialize() {
   const generation = beginSelection()
+  queueRouteMessageFocus()
   initializing.value = true
   try {
     await Promise.all([
@@ -425,6 +448,7 @@ async function initialize() {
       }
     }
     if (!isCurrentSelection(generation)) return
+    applyPendingMessageFocus()
     syncProviderSelection()
     await scrollToBottom()
   } catch (error: any) {
@@ -454,8 +478,10 @@ async function createNewSession() {
 
 async function selectSession(id: number) {
   const generation = beginSelection()
+  pendingFocusMessageId = null
   try {
     if (!await selectCurrentSession(id, generation)) return
+    applyPendingMessageFocus()
     syncProviderSelection()
     if (!isCurrentSelection(generation)) return
     await navigateToSession(id)
@@ -468,6 +494,7 @@ async function selectSession(id: number) {
 
 async function ensureSession() {
   if (store.activeSessionId != null) return true
+  pendingFocusMessageId = null
   try {
     const session = await store.createSession()
     if (!session) return false
@@ -511,6 +538,7 @@ async function handleSystemCommand(prompt: string, attachments: UploadResponse[]
       await showCommandHelp()
       return { handled: true }
     case 'new': {
+      pendingFocusMessageId = null
       const session = await store.createSession(command.argument || undefined)
       if (!session) return { handled: true }
       await store.selectSession(session.id)
@@ -527,6 +555,7 @@ async function handleSystemCommand(prompt: string, attachments: UploadResponse[]
       goSessions()
       return { handled: true }
     case 'switch': {
+      pendingFocusMessageId = null
       const sessionId = parseId(command.argument)
       if (sessionId == null) {
         ElMessage.warning('用法：/switch <会话ID>')
@@ -1276,7 +1305,26 @@ function onComposerBlur() {
   mobileKeyboard?.setComposerBlur()
 }
 
-watch(() => store.messages.length, () => void scrollToBottom())
+watch(() => store.messages.length, () => {
+  if (store.focusMessageId == null) void scrollToBottom()
+})
+watch(
+  [() => store.focusMessageId, () => store.messages.length],
+  async ([messageId]) => {
+    if (messageId == null) return
+    await nextTick()
+    const target = document.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+    store.clearMessageFocus()
+    if (!target) return
+    target.scrollIntoView({ block: 'center' })
+    target.classList.add('message-search-hit')
+    if (messageFocusTimer) clearTimeout(messageFocusTimer)
+    messageFocusTimer = setTimeout(() => {
+      target.classList.remove('message-search-hit')
+      messageFocusTimer = null
+    }, 2500)
+  },
+)
 watch(() => store.activeSessionId, syncProviderSelection)
 // Switching sessions leaves the previous session's local editing state behind;
 // clear it (and the composer draft) so returning to the old session doesn't
@@ -1292,6 +1340,7 @@ watch(mode, () => {
 watch(
   () => route.params.id,
   async (id) => {
+    queueRouteMessageFocus()
     const sessionId = Number(Array.isArray(id) ? id[0] : id)
     if (!Number.isFinite(sessionId) || sessionId <= 0) return
     if (store.activeSessionId === sessionId && store.selectionTargetId === sessionId) {
@@ -1300,12 +1349,20 @@ watch(
     const generation = beginSelection()
     try {
       if (!await selectCurrentSession(sessionId, generation)) return
+      applyPendingMessageFocus()
       syncProviderSelection()
       if (!isCurrentSelection(generation)) return
       await scrollToBottom()
     } catch (error: any) {
       if (!disposed) ElMessage.error(error.message || '加载会话失败')
     }
+  },
+)
+watch(
+  () => route.query.focusMessageId,
+  async () => {
+    queueRouteMessageFocus()
+    if (pendingFocusMessageId != null) applyPendingMessageFocus()
   },
 )
 
@@ -1322,6 +1379,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (messageFocusTimer) clearTimeout(messageFocusTimer)
   disposed = true
   selectionGeneration += 1
   cancelLongPress(true)
@@ -1511,7 +1569,7 @@ const debugInfo = computed(() => {
           </button>
         </div>
       </div>
-      <article v-for="message in store.messages" :key="message.id" class="message-card" :class="[message.role.toLowerCase(), messageTypeClass(message)]">
+      <article v-for="message in store.messages" :key="message.id" :data-message-id="message.id" class="message-card" :class="[message.role.toLowerCase(), messageTypeClass(message)]">
         <div class="message-meta">
           <span :class="{ 'draw-speaker': message.messageType === 'DRAW_RESPONSE' || message.messageType === 'DRAW_REQUEST' }">{{ messageSpeakerName(message) }}</span>
           <time>{{ formatTime(message.createdAt) }}</time>
@@ -2224,6 +2282,16 @@ const debugInfo = computed(() => {
 .quick-prompts button > svg { grid-column: 2; grid-row: 1 / 3; width: 16px; align-self: center; color: #7b89dd; }
 
 .message-card { width: fit-content; max-width: min(92%, 680px); margin: 0 0 16px; align-self: flex-start; }
+.message-card.message-search-hit {
+  position: relative;
+  border-radius: 14px;
+  animation: message-search-highlight 2.5s ease-out;
+}
+
+@keyframes message-search-highlight {
+  0%, 35% { background: rgba(255, 221, 115, .36); box-shadow: 0 0 0 5px rgba(255, 209, 77, .2); }
+  100% { background: transparent; box-shadow: 0 0 0 5px transparent; }
+}
 .message-meta > span.draw-speaker { color: #6b5bd4; }
 .message-card.msg-type-draw-response .message-bubble { border-color: #ddd6ff; background: linear-gradient(180deg, rgba(248, 246, 255, .98), rgba(255, 255, 255, .96)); }
 .message-card.msg-type-draw-request .message-bubble { border-style: dashed; border-color: #cfc8f5; }
