@@ -9,6 +9,7 @@ import { drawOptionSets, imageAdapterOf, withStoredValue } from '@/utils/drawOpt
 import { getAttachmentThumbnailUrl, getThumbnailUrl } from '@/utils/imageUrl'
 import { referenceFromHistory, referenceFromUpload, referenceUrlForBackend } from '@/utils/historyReference'
 import { getAppBasePath } from '@/utils/appBasePath'
+import { parseAssistantDrawSuggestion } from '@/utils/drawPromptParse'
 import { useSignedUrlRefresh } from '@/composables/useSignedUrlRefresh'
 
 const props = defineProps<{
@@ -165,7 +166,11 @@ watch(() => props.visible, (visible) => {
   }
   selectedProviderId.value = resolveDefaultImageProviderId()
   const parsed = props.smartParseInitialPrompt
-    ? parseAssistantDrawSuggestion(props.initialPrompt || '')
+    ? parseAssistantDrawSuggestion(props.initialPrompt || '', {
+      size: baseSizeOptions.value,
+      quality: baseQualityOptions.value,
+      format: baseFormatOptions.value,
+    })
     : { prompt: props.initialPrompt || '' }
 
   prompt.value = parsed.prompt || props.initialPrompt || ''
@@ -203,113 +208,6 @@ function normalizeQualityOption(value: string | undefined, options: string[]) {
     return 'standard'
   }
   return ''
-}
-
-function parseAssistantDrawSuggestion(text: string): {
-  prompt: string
-  size?: string
-  quality?: string
-  format?: string
-} {
-  const source = text.trim()
-  if (!source) return { prompt: '' }
-
-  const prompt = extractPrompt(source)
-  return {
-    prompt: prompt || source,
-    size: extractSize(source),
-    quality: extractQuality(source),
-    format: extractFormat(source),
-  }
-}
-
-function extractPrompt(text: string) {
-  const codeBlock = text.match(/```(?:[a-zA-Z-]+)?\s*([\s\S]*?)```/)
-  if (codeBlock?.[1]?.trim()) {
-    return stripPromptLabel(codeBlock[1].trim())
-  }
-
-  const lines = text
-    .replace(/```/g, '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-
-  const labelIndex = lines.findIndex((line) => isPromptLabelLine(line))
-  if (labelIndex >= 0) {
-    const firstLine = stripPromptLabel(lines[labelIndex] || '')
-    const collected: string[] = []
-    if (firstLine) collected.push(firstLine)
-
-    for (let i = labelIndex + 1; i < lines.length; i++) {
-      const line = lines[i] || ''
-      if (isConfigOrAdviceLine(line)) break
-      collected.push(cleanListPrefix(line))
-    }
-
-    const result = collected.join('\n').trim()
-    if (result) return result
-  }
-
-  const filtered = lines
-    .map(cleanListPrefix)
-    .filter((line) => !isConfigOrAdviceLine(line))
-    .join('\n')
-    .trim()
-
-  return filtered || text.trim()
-}
-
-function isPromptLabelLine(line: string) {
-  return /^(?:[-*•\d.、）)\s]*)?(?:绘图|生图|图像|图片)?\s*(?:提示词|prompt)\s*[：:]/i.test(line)
-}
-
-function stripPromptLabel(line: string) {
-  return trimInlineConfig(cleanListPrefix(line)
-    .replace(/^(?:绘图|生图|图像|图片)?\s*(?:提示词|prompt)\s*[：:]\s*/i, '')
-    .trim())
-}
-
-function trimInlineConfig(text: string) {
-  return text
-    .split(/[，,；;。]\s*(?:尺寸|大小|比例|分辨率|画幅|质量|品质|格式|输出格式|size|quality|format|output_format)\s*[：:]/i)[0]
-    ?.trim() || text.trim()
-}
-
-function cleanListPrefix(line: string) {
-  return line.replace(/^(?:[-*•]|\d+[.、）)])\s*/, '').trim()
-}
-
-function isConfigOrAdviceLine(line: string) {
-  const normalized = cleanListPrefix(line)
-  return /^(?:size|quality|format|output_format)\b/i.test(normalized)
-    || /^(?:尺寸|大小|比例|分辨率|画幅|质量|品质|清晰度|格式|输出格式|图片格式|参考图|源图|模型|参数|输出配置|配置)(?:\s|[：:]|$)/.test(normalized)
-    || /^建议(?:尺寸|大小|比例|分辨率|画幅|质量|品质|格式|使用|配置)?(?:\s|[：:]|$)/.test(normalized)
-    || /^(?:说明|备注)(?:\s|[：:]|$)/.test(normalized)
-}
-
-function extractSize(text: string) {
-  const option = baseSizeOptions.value.find((item) => item !== 'auto' && text.includes(item))
-  if (option) return option
-  const match = text.match(/(?:尺寸|大小|分辨率|画幅|size)?\s*[：:]?\s*(auto|\d{3,4}\s*[x×*]\s*\d{3,4})/i)
-  return match?.[1]?.replace(/\s+/g, '').replace(/[×*]/g, 'x')
-}
-
-function extractQuality(text: string) {
-  const lower = text.toLowerCase()
-  if (/\bhigh\b|高质量|高清|高品质|(?:质量|品质)[：:\s]*高/.test(lower)) return 'high'
-  if (/\bmedium\b|中等|标准质量|(?:质量|品质)[：:\s]*中/.test(lower)) return 'medium'
-  if (/\blow\b|低质量|草稿|(?:质量|品质)[：:\s]*低/.test(lower)) return 'low'
-  if (/\bhd\b/.test(lower)) return 'hd'
-  if (/\bstandard\b|标准/.test(lower)) return 'standard'
-  if (/\bauto\b|自动/.test(lower)) return 'auto'
-}
-
-function extractFormat(text: string) {
-  const lower = text.toLowerCase()
-  if (/\bwebp\b/.test(lower)) return 'webp'
-  if (/\bpng\b|透明背景/.test(lower)) return 'png'
-  if (/\bjpeg\b|\bjpg\b/.test(lower)) return 'jpeg'
 }
 
 function isImage(contentType: string) {

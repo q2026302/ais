@@ -32,6 +32,7 @@ import { sessionApi } from '@/api/sessions'
 import { userDefaultsApi } from '@/api/billing'
 import type { Message, ModelProvider, UploadResponse, Attachment, DrawReference, DrawSettings } from '@/types'
 import { CHAT_COMMAND_HELP, parseChatCommand } from '@/utils/chatCommands'
+import { extractPromptFromAssistantText, parseAssistantDrawSuggestion } from '@/utils/drawPromptParse'
 import CollapsibleMessageText from '@/components/CollapsibleMessageText.vue'
 import MobileImageViewer from '@/components/MobileImageViewer.vue'
 import SessionConfigPanel from '@/components/SessionConfigPanel.vue'
@@ -337,6 +338,22 @@ function messageTypeClass(message: Message) {
   return 'msg-type-chat'
 }
 
+function isAssistantTextMessage(message: Message) {
+  return message.role === 'ASSISTANT'
+    && (message.messageType == null || message.messageType === 'CHAT')
+    && !message.imageUrl
+    && message.status !== 'FAILED'
+    && Boolean(message.content?.trim())
+}
+
+function getLastAssistantText() {
+  for (let index = store.messages.length - 1; index >= 0; index -= 1) {
+    const message = store.messages[index]
+    if (message && isAssistantTextMessage(message)) return message.content.trim()
+  }
+  return ''
+}
+
 /**
  * 齿轮面板里改绘画参数 = 改会话设置（持久生效，稀疏合并写回后端）。
  * 不做本地乐观赋值：面板绑定会话存储值，写入成功由 store 回流，失败保持原值
@@ -608,12 +625,52 @@ async function handleSystemCommand(prompt: string, attachments: UploadResponse[]
       return { handled: true }
     case 'draw':
       if (!command.argument) {
-        ElMessage.warning('用法：/draw <绘图提示词>')
+        const lastPrompt = getLastAssistantText()
+        const prompt = lastPrompt ? extractPromptFromAssistantText(lastPrompt) : ''
+        if (!prompt) {
+          ElMessage.warning('当前没有可用的 AI 回复')
+          return { handled: true }
+        }
+        mode.value = 'draw'
+        inputText.value = prompt
+        void nextTick(() => {
+          autoResizeTextarea()
+          inputRef.value?.focus()
+        })
         return { handled: true, keepDraft: true }
       }
       mode.value = 'draw'
       inputText.value = command.argument
       return { handled: true, keepDraft: true }
+    case 'gen': {
+      const lastPrompt = getLastAssistantText()
+      if (!lastPrompt) {
+        ElMessage.warning('当前没有可用的 AI 回复')
+        return { handled: true }
+      }
+      const parsed = parseAssistantDrawSuggestion(lastPrompt)
+      if (!parsed.prompt) {
+        ElMessage.warning('未能从 AI 回复中解析出提示词')
+        return { handled: true }
+      }
+      const hadSession = store.activeSessionId != null
+      if (!(await ensureSession())) return { handled: true, keepDraft: !hadSession }
+      try {
+        await store.draw({
+          prompt: parsed.prompt,
+          attachmentIds: [],
+          referenceUrls: [],
+          imageProviderId: tempImageProviderId.value,
+          size: parsed.size || drawSize.value,
+          quality: parsed.quality || drawQuality.value,
+          format: parsed.format || drawFormat.value,
+        }, [])
+        await scrollToBottom()
+      } catch (error: any) {
+        if (error?.name !== 'CanceledError') ElMessage.error(error.message || '图片生成失败')
+      }
+      return { handled: true }
+    }
     default:
       // 有 UI 的端不再支持 /model、/models：模型切换走齿轮「会话配置」（会话默认）
       // 或对话框内的临时下拉框。命令仅是纯文本渠道（飞书机器人）的手段。
@@ -1095,7 +1152,7 @@ function openMessageAction(message: Message) {
   }, 320)
 }
 
-async function handleMessageAction(action: 'copy' | 'edit' | 'resend' | 'download' | 'delete' | 'favorite') {
+async function handleMessageAction(action: 'copy' | 'edit' | 'resend' | 'download' | 'delete' | 'favorite' | 'generate') {
   const message = messageActionTarget.value
   messageActionVisible.value = false
   messageActionTarget.value = null
@@ -1103,10 +1160,41 @@ async function handleMessageAction(action: 'copy' | 'edit' | 'resend' | 'downloa
   if (action === 'copy') await copyText(messageText(message))
   else if (action === 'edit') openEdit(message)
   else if (action === 'resend') await resendMessage(message)
+  else if (action === 'generate') useMessageForDrawing(message)
   else if (action === 'download' && message.imageUrl) {
     await downloadImage(message.imageUrl, `ai-image-${message.id}.${message.drawFormat || 'png'}`)
   } else if (action === 'favorite') await toggleFavorite(message)
   else if (action === 'delete') await deleteMessage(message)
+}
+
+function focusComposerForDrawing() {
+  void nextTick(() => {
+    autoResizeTextarea()
+    inputRef.value?.focus()
+  })
+}
+
+async function useMessageForDrawing(message: Message) {
+  const parsed = parseAssistantDrawSuggestion(message.content || '')
+  if (!parsed.prompt) {
+    ElMessage.warning('未能从这条回复中解析出提示词')
+    return
+  }
+  mode.value = 'draw'
+  inputText.value = parsed.prompt
+  if (parsed.size) await changeDrawSetting({ size: parsed.size })
+  if (parsed.quality) await changeDrawSetting({ quality: parsed.quality })
+  if (parsed.format) await changeDrawSetting({ format: parsed.format })
+  await scrollToBottom()
+  focusComposerForDrawing()
+}
+
+function generateAgainFromMessage(message: Message) {
+  const prompt = message.drawPrompt?.trim()
+  if (!prompt) return
+  mode.value = 'draw'
+  inputText.value = prompt
+  focusComposerForDrawing()
 }
 
 function messageText(message: Message) {
@@ -1575,6 +1663,13 @@ const debugInfo = computed(() => {
           <time>{{ formatTime(message.createdAt) }}</time>
           <div v-if="message.status !== 'PENDING'" class="message-actions">
             <button v-if="message.content" type="button" title="复制内容" aria-label="复制内容" @click="copyText(messageText(message))"><CopyDocument /></button>
+            <button
+              v-if="isAssistantTextMessage(message)"
+              type="button"
+              title="用这条回复生成图片"
+              aria-label="用这条回复生成图片"
+              @click="useMessageForDrawing(message)"
+            ><Picture /></button>
             <button v-if="message.role === 'USER'" type="button" title="编辑消息" aria-label="编辑消息" @click="openEdit(message)"><EditPen /></button>
             <button type="button" :title="message.role === 'USER' ? '再次发送' : '重新生成'" :aria-label="message.role === 'USER' ? '再次发送' : '重新生成'" @click="resendMessage(message)"><RefreshRight /></button>
             <button
@@ -1632,6 +1727,10 @@ const debugInfo = computed(() => {
           >
             <img :src="messageDisplayUrl(message)" alt="AI 生成图片" loading="lazy" @error="onMessageThumbError(message)">
           </button>
+          <div v-if="message.messageType === 'DRAW_RESPONSE' && message.drawPrompt" class="message-draw-prompt">
+            <span :title="message.drawPrompt">提示词：{{ message.drawPrompt }}</span>
+            <button type="button" @click="generateAgainFromMessage(message)">再画一张</button>
+          </div>
           <p v-if="message.status === 'FAILED'" class="error-text">{{ message.errorMessage || '请求失败，请稍后重试' }}</p>
         </div>
       </article>
@@ -2029,6 +2128,11 @@ const debugInfo = computed(() => {
       <div class="drawer-title compact"><div><strong>消息操作</strong><span>长按消息气泡即可打开</span></div></div>
       <div v-if="messageActionTarget" class="action-list">
         <button v-if="messageActionTarget.content" type="button" @click="handleMessageAction('copy')"><CopyDocument /><span>复制内容</span></button>
+        <button
+          v-if="isAssistantTextMessage(messageActionTarget)"
+          type="button"
+          @click="handleMessageAction('generate')"
+        ><Picture /><span>用这条回复生成图片</span></button>
         <button v-if="messageActionTarget.role === 'USER'" type="button" @click="handleMessageAction('edit')"><EditPen /><span>编辑消息</span></button>
         <button type="button" @click="handleMessageAction('resend')"><RefreshRight /><span>{{ messageActionTarget.role === 'USER' ? '再次发送' : '重新生成' }}</span></button>
         <button
@@ -2345,6 +2449,9 @@ const debugInfo = computed(() => {
 .message-loading-dots i:nth-child(3) { animation-delay: .3s; }
 .result-image { position: relative; width: min(100%, 480px); margin-top: 10px; overflow: hidden; border: 0; border-radius: 13px; background: #f1f3f8; }
 .result-image img { display: block; width: 100%; max-height: 60vh; object-fit: contain; }
+.message-draw-prompt { display: flex; align-items: center; gap: 7px; margin-top: 8px; padding: 7px 9px; color: #7c7898; font-size: 11px; border: 1px solid #e4e0f7; border-radius: 10px; background: #faf8ff; }
+.message-draw-prompt > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.message-draw-prompt button { flex: 0 0 auto; padding: 4px 8px; color: #5b6ee0; font-size: 11px; font-weight: 700; cursor: pointer; border: 0; border-radius: 8px; background: #e9edff; }
 .error-text { margin: 8px 0 0; color: #e15d6d; font-size: 11px; }
 .message-actions { display: inline-flex; align-items: center; gap: 1px; margin-left: auto; opacity: 1; }
 .message-actions button {

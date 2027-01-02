@@ -14,6 +14,7 @@ import type { Message, ModelProvider, UploadResponse, DrawReference, DrawSetting
 import { referenceFromUpload } from '@/utils/historyReference'
 import { providerLabel } from '@/utils/modelDisplay'
 import { CHAT_COMMAND_HELP, parseChatCommand } from '@/utils/chatCommands'
+import { parseAssistantDrawSuggestion } from '@/utils/drawPromptParse'
 import { userDefaultsApi } from '@/api/billing'
 
 const store = useSessionStore()
@@ -96,6 +97,8 @@ const editingMessage = computed<Message | null>(() => {
   if (editingMessageId.value == null) return null
   return store.messages.find((message) => message.id === editingMessageId.value) || null
 })
+
+const lastAssistantPromptText = computed(() => getLastAssistantPrompt())
 
 /**
  * 会话配置展示的是**会话里真实记录的**默认模型：会话未显式设置时保持 null，
@@ -304,7 +307,16 @@ async function handleSystemCommand(payload: ChatInputPayload): Promise<boolean> 
       return true
     case 'draw':
       if (!command.argument) {
-        ElMessage.warning('用法：/draw <绘图提示词>')
+        const lastPrompt = getLastAssistantPrompt()
+        if (!lastPrompt) {
+          ElMessage.warning('当前没有可用的 AI 回复')
+          return true
+        }
+        handleDraw({
+          prompt: '',
+          references: (payload.attachments || []).filter(isImageAttachment).map(referenceFromUpload),
+          chatProviderId: payload.chatProviderId,
+        })
         return true
       }
       handleDraw({
@@ -313,6 +325,30 @@ async function handleSystemCommand(payload: ChatInputPayload): Promise<boolean> 
         chatProviderId: payload.chatProviderId,
       })
       return true
+    case 'gen': {
+      const lastPrompt = getLastAssistantPrompt()
+      if (!lastPrompt) {
+        ElMessage.warning('当前没有可用的 AI 回复')
+        return true
+      }
+      const parsed = parseAssistantDrawSuggestion(lastPrompt)
+      if (!parsed.prompt) {
+        ElMessage.warning('未能从 AI 回复中解析出提示词')
+        return true
+      }
+      const settings = store.drawSettings
+      await handleDrawGenerate({
+        prompt: parsed.prompt,
+        attachmentIds: [],
+        referenceUrls: [],
+        references: [],
+        size: parsed.size || settings.size,
+        quality: parsed.quality || settings.quality,
+        format: parsed.format || settings.format,
+        imageProviderId: resolvedImageProviderId.value ?? null,
+      })
+      return true
+    }
     default:
       // 有 UI 的端不再支持 /model、/models：模型切换走会话配置（持久）或
       // 输入框旁的临时下拉框。命令仅是纯文本渠道（飞书机器人）的手段。
@@ -397,6 +433,22 @@ function handleDraw(payload: {
   drawInitialPrompt.value = userPrompt || getLastAssistantPrompt()
   // 生成面板初值取**会话设置**（注册表默认值已由 store 补齐）；单次生成可在
   // DrawDialog 里临时改，不写回会话。
+  const settings = store.drawSettings
+  drawInitialSize.value = payload.size || settings.size
+  drawInitialQuality.value = payload.quality || settings.quality
+  drawInitialFormat.value = payload.format || settings.format
+  drawDialogVisible.value = true
+}
+
+function handleGenerateImageFromPrompt(payload: {
+  prompt: string
+  size?: string
+  quality?: string
+  format?: string
+}) {
+  drawInitialPrompt.value = payload.prompt
+  drawSmartParseInitialPrompt.value = false
+  drawInitialReferences.value = []
   const settings = store.drawSettings
   drawInitialSize.value = payload.size || settings.size
   drawInitialQuality.value = payload.quality || settings.quality
@@ -765,6 +817,7 @@ async function forceRefresh() {
           @refresh="handleRefreshMessage"
           @copy="handleCopy"
           @toggle-favorite="handleToggleFavorite"
+          @generate-image="handleGenerateImageFromPrompt"
         />
       </div>
       <WorksLibrary
@@ -815,6 +868,7 @@ async function forceRefresh() {
         :history-messages="store.messages"
         :editing-message="editingMessage"
         :editing-action="editingAction"
+        :last-assistant-prompt="lastAssistantPromptText"
         @send="handleSend"
         @draw="handleDraw"
         @cancel="store.cancelActiveRequest"

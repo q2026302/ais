@@ -7,6 +7,7 @@ export type ChatCommandName =
   | 'delete'
   | 'cancel'
   | 'draw'
+  | 'gen'
   | 'unknown'
 
 export interface ChatCommand {
@@ -30,6 +31,7 @@ const aliases: Record<string, Exclude<ChatCommandName, 'unknown'>> = {
   stop: 'cancel',
   draw: 'draw',
   image: 'draw',
+  gen: 'gen',
 }
 
 /** Returns null for a normal LLM prompt and a command for every slash-prefixed input. */
@@ -56,6 +58,7 @@ export const CHAT_COMMAND_HELP = `系统命令（命令不会发送给 AI）：
 /rename <标题>              修改当前会话标题
 /delete                     删除当前会话（需确认）
 /cancel                     终止当前生成或对话请求
-/draw <提示词>              打开绘图窗口并带入提示词
+/draw [提示词]              打开绘图窗口（不带参数用上一条 AI 回复的提示词）
+/gen                        用上一条 AI 回复的提示词直接生成图片
 
 提示：模型切换请使用输入框旁的模型下拉框（仅本次）或输入框齿轮中的会话配置（会话默认）。`

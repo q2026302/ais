@@ -24,6 +24,7 @@ import { getAttachmentThumbnailUrl, getThumbnailUrl } from '@/utils/imageUrl'
 import { referenceFromHistory, referenceFromUpload, referenceUrlForBackend } from '@/utils/historyReference'
 import { getAppBasePath } from '@/utils/appBasePath'
 import { getMessageEditableText } from '@/utils/messageText'
+import { extractPromptFromAssistantText } from '@/utils/drawPromptParse'
 import { useSignedUrlRefresh } from '@/composables/useSignedUrlRefresh'
 
 const props = defineProps<{
@@ -57,6 +58,7 @@ const props = defineProps<{
   historyMessages?: Message[]
   editingMessage?: Message | null
   editingAction?: 'edit' | 'resend' | null
+  lastAssistantPrompt?: string
 }>()
 
 const emit = defineEmits<{
@@ -116,6 +118,18 @@ const composerRootRef = ref<HTMLElement | null>(null)
 const canSend = computed(() => inputText.value.trim().length > 0 || pendingAttachments.value.length > 0 || historyReferences.value.length > 0)
 const isEditing = computed(() => props.editingMessage != null && props.editingAction != null)
 const canEditSend = computed(() => isEditing.value && inputText.value.trim().length > 0)
+const lastAssistantDrawPrompt = computed(() => {
+  const prompt = props.lastAssistantPrompt?.trim()
+  if (!prompt) return ''
+  return extractPromptFromAssistantText(prompt)
+})
+const showLastAssistantPrompt = computed(() => mode.value === 'draw'
+  && !inputText.value.trim()
+  && Boolean(lastAssistantDrawPrompt.value))
+const lastAssistantDrawPromptPreview = computed(() => {
+  const prompt = lastAssistantDrawPrompt.value
+  return prompt.length > 30 ? `${prompt.slice(0, 30)}…` : prompt
+})
 const referenceImageCount = computed(
   () => pendingAttachments.value.filter((item) => item.contentType?.startsWith('image/')).length + historyReferences.value.length,
 )
@@ -393,6 +407,16 @@ function toggleMode() {
   historyReferences.value = []
 }
 
+function useLastAssistantPrompt() {
+  const prompt = lastAssistantDrawPrompt.value
+  if (!prompt) return
+  inputText.value = prompt
+  void nextTick(() => {
+    autoResizeTextarea()
+    inputRef.value?.focus()
+  })
+}
+
 function toggleFullscreenInput() {
   fullscreenInput.value = !fullscreenInput.value
   void nextTick(() => {
@@ -616,6 +640,16 @@ defineExpose({ clearDraft })
         </el-button>
       </div>
     </div>
+
+    <button
+      v-if="!fullscreenInput && !isEditing && showLastAssistantPrompt"
+      type="button"
+      class="last-assistant-prompt"
+      :title="lastAssistantDrawPrompt"
+      @click="useLastAssistantPrompt"
+    >
+      使用上一条 AI 提示词：{{ lastAssistantDrawPromptPreview }}
+    </button>
 
     <div v-if="!fullscreenInput" class="composer-main">
       <textarea
@@ -1018,6 +1052,8 @@ defineExpose({ clearDraft })
 }
 .drag-overlay .el-icon { font-size: 28px; }
 .attachment-bar { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 2px 9px; border-bottom: 1px solid #edf0f8; margin-bottom: 8px; }
+.last-assistant-prompt { display: block; max-width: 100%; margin: 0 2px 8px; padding: 6px 9px; overflow: hidden; color: #5a68b8; font-size: 11px; line-height: 1.45; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; border: 1px solid #dfe4fb; border-radius: 9px; background: #f4f6ff; }
+.last-assistant-prompt:hover { color: #3f51c4; border-color: #c2cdf7; background: #edf1ff; }
 .attachment-chip { display: flex; align-items: center; gap: 7px; padding: 5px 6px 5px 7px; font-size: 12px; border: 1px solid #e5e9f7; border-radius: 9px; background: #f7f8fe; }
 .attachment-thumb { width: 30px; height: 30px; border-radius: 6px; }
 .attachment-icon { color: #8791ab; font-size: 16px; }
